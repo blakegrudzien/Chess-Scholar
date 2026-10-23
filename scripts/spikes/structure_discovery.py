@@ -220,8 +220,11 @@ def render_report(
     return "\n".join(lines) + "\n"
 
 
-def _read_club(stream: TextIO, limit: int, notes: list[str]) -> Tally:
-    club = Tally()
+def _read_club(stream: TextIO, limit: int, notes: list[str], tally=None):
+    """Tally the club games in a stream. Any object with an add_game(sans,
+    result) method can be passed as the tally, so other spikes reuse this
+    reader; by default a discovery Tally is filled and returned."""
+    club = tally if tally is not None else Tally()
     stats = ClubStreamStats()
     for game in read_club_games(stream, limit, stats):
         club.add_game(game.sans, game.result)
@@ -241,10 +244,11 @@ def _read_club(stream: TextIO, limit: int, notes: list[str]) -> Tally:
     return club
 
 
-def _read_masters(pool, notes: list[str]) -> tuple[Tally, bool]:
-    """Tally the master games. The second value is False when the read failed
-    part way, so the report can say its master columns are not final."""
-    masters = Tally()
+def _read_masters(pool, notes: list[str], tally=None):
+    """Tally the master games, into the given tally or a new discovery Tally.
+    The second value returned is False when the read failed part way, so the
+    report can say its master columns are not final."""
+    masters = tally if tally is not None else Tally()
     complete = False
     count = 0
     conn = None
