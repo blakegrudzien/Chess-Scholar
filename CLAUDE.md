@@ -82,6 +82,9 @@ supporting code already anticipate them, not because they're live features today
   distribute it; keep those paths gitignored.
 - Lichess open database for raw move-level data (Layer 1 volume).
 
+The ChessBase annotations stay in the public demo. The project is not
+monetized while they are in, and that is reviewed before any monetization.
+
 ## Schema
 
 See `scripts/init_db.sql` for the authoritative DDL. Key point: every `chunks` row
@@ -102,13 +105,30 @@ must have `year` populated — it's required for trend synthesis, not optional.
 Built and tested: all four layers, the recommendation subsystem, the board
 (browser-side moves with chess.js, tap-to-move on phones), a separate phone
 layout, the guided tour, the database keep-warm and stale-connection
-handling, the background resource lookup, the README, and CI. A dedicated
-security pass has not been done yet.
+handling, the background resource lookup, the README, and CI. A security
+pass has been done: questions are capped at 1200 characters (about 200
+words, checked in the browser and on the server) and at 500 questions per
+rolling 24 hours shared by all visitors, on top of the per-session rate
+limit (`src/ui/input_limits.py`).
 
 Next, as of 2026-10-11: response time, open data sources so the app works
 without the licensed ChessBase annotations, new features, and more agents.
 The "designed but not yet implemented" list above (trend synthesis, book
 corpus, annotated PGN export) is still open, and PGN upload needs more work.
+
+## Game report (in progress)
+
+A multi-game weakness report for a Lichess or Chess.com player. The current
+decision record is `docs/specs/game-report-plan-dec15.md`; it overrides the
+October design docs where they disagree. Work is at milestone 1, starting
+with the spike in `docs/specs/game-report-spike-plan.md`. Production code
+goes in `src/report/`, behind the `REPORT_ENABLED` flag.
+
+## Working rules
+
+- Claude and subagents never commit. The owner reviews and commits.
+- New tables only; existing tables are never altered.
+- Derived data goes in the database; raw PGN stays outside it.
 
 ## Commands
 

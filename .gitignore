@@ -46,3 +46,5 @@ docs/handoff.md
 ux-notes.md
 game-report-design.md
 docs/specs/*
+.coverage
+.claude/settings.local.json
