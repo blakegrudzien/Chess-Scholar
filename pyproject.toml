@@ -61,6 +61,12 @@ dev = [
 # Install with: pip install -e ".[worker]"
 worker = [
     "temporalio>=1.38,<2",  # Temporal Python SDK: workflows, activities, workers
+    "onnxruntime>=1.30",    # runs the Maia-3 ONNX export on CPU
+    "torch>=2.7",           # official Maia-3 reference model (spike S2 comparison)
+    "huggingface_hub>=1.0", # downloads Maia-3 checkpoints at pinned revisions
+    # Maia-3 has no releases; the commit is its version (same pin as the ONNX export).
+    # AGPL-3.0: used unmodified.
+    "maia3 @ git+https://github.com/CSSLab/maia3@1e13597c42d4858b7cfd7cfdae01e297263364b2",
 ]
 
 [tool.ruff]
