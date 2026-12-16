@@ -1,0 +1,5 @@
+# Dependencies for the private S1 spike page only. Streamlit Community Cloud
+# reads the requirements file in the entrypoint's own folder before the
+# repo-root one, so this keeps temporalio out of the public app's install.
+streamlit>=1.38,<1.60
+temporalio>=1.38,<2

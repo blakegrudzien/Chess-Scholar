@@ -56,6 +56,12 @@ dev = [
                          # Also requires a one-time `playwright install
                          # chromium` -- not expressible as a pip dependency.
 ]
+# Game report worker and spike dependencies. Kept out of [project.dependencies]
+# and requirements.txt so the public Streamlit app never installs them.
+# Install with: pip install -e ".[worker]"
+worker = [
+    "temporalio>=1.38,<2",  # Temporal Python SDK: workflows, activities, workers
+]
 
 [tool.ruff]
 line-length = 100
