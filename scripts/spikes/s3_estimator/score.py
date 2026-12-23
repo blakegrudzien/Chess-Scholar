@@ -37,7 +37,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "s2_maia"))
 sys.path.insert(0, str(HERE))
 
-from positions import accepted_players, chosen_games, walk  # noqa: E402
+from positions import accepted_players, chosen_games, table_path, walk  # noqa: E402
 
 
 def _load_s2_inputs():
@@ -58,6 +58,20 @@ BATCH = 64
 SCORES = REPO / "data" / "processed" / "s3_scores"
 
 _worker: dict = {}
+
+# Measured total rates with 8 one-thread processes (S3 step 0), for --dry-run.
+EIGHT_PROCESS_RATE = {"5m": 2211, "23m": 872}
+
+
+def scored_counts(perf: str) -> dict[str, int]:
+    """Scored positions per player, from the step 2 table (run positions.py first)."""
+    import pyarrow.compute as pc
+    import pyarrow.parquet as pq
+
+    table = pq.read_table(table_path(perf), columns=["player", "scored"])
+    kept = table.filter(pc.field("scored"))
+    counts = kept.group_by("player").aggregate([("scored", "count")])
+    return dict(zip(counts["player"].to_pylist(), counts["scored_count"].to_pylist(), strict=True))
 
 
 def out_path(perf: str, size: str, opponent: str, player: str) -> Path:
@@ -152,6 +166,7 @@ def main() -> None:
     parser.add_argument("--players", type=int, default=None, help="subset size, spread by band")
     parser.add_argument("--opponent", default="real", help="'real' or a fixed rating")
     parser.add_argument("--processes", type=int, default=8)
+    parser.add_argument("--dry-run", action="store_true", help="print the work and time only")
     args = parser.parse_args()
 
     players = accepted_players(args.perf)
@@ -162,6 +177,15 @@ def main() -> None:
         if not out_path(args.perf, args.size, args.opponent, u).exists()
     ]
     print(f"{len(chosen)} players chosen, {len(todo)} still to score", flush=True)
+    if args.dry_run:
+        scored = scored_counts(args.perf)
+        missing = [job[3] for job in todo if job[3] not in scored]
+        if missing:
+            print(f"  {len(missing)} players are not in the position table; run positions.py")
+        evals = sum(scored.get(job[3], 0) for job in todo) * len(GRID)
+        hours = evals / EIGHT_PROCESS_RATE[args.size] / 3600
+        print(f"  about {evals / 1e6:.1f}M evaluations, about {hours:.1f} h at 8 processes")
+        return
 
     ctx = mp.get_context("spawn")
     with ctx.Pool(args.processes, initializer=init_worker, initargs=(args.size,)) as pool:
