@@ -67,21 +67,29 @@ def band_of(rating: float) -> int | None:
 
 
 class Lichess:
-    """One request at a time, with a pause on rate limiting, as the API asks."""
+    """One request at a time, with a pause on rate limiting, as the API asks.
+    Network failures (timeouts, dropped connections) are retried with a growing
+    wait; a long unattended run should not stop on one slow response."""
 
     def __init__(self) -> None:
         self.client = httpx.Client(headers={"User-Agent": USER_AGENT}, timeout=180)
 
     def request(self, method: str, url: str, **kwargs) -> httpx.Response:
-        for _ in range(5):
-            response = self.client.request(method, url, **kwargs)
+        for attempt in range(5):
+            try:
+                response = self.client.request(method, url, **kwargs)
+            except httpx.TransportError as error:
+                wait = 30 * (attempt + 1)
+                print(f"  network error ({type(error).__name__}), retrying in {wait} s", flush=True)
+                time.sleep(wait)
+                continue
             if response.status_code == 429:
                 print("  rate limited, waiting 70 s", flush=True)
                 time.sleep(70)
                 continue
             response.raise_for_status()
             return response
-        raise SystemExit(f"still rate limited after 5 tries: {url}")
+        raise SystemExit(f"request still failing after 5 tries: {url}")
 
     def ndjson(self, url: str, params: dict | None = None) -> list[dict]:
         headers = {"Accept": "application/x-ndjson"}
