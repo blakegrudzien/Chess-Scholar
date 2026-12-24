@@ -177,21 +177,48 @@ def main() -> None:
         if not out_path(args.perf, args.size, args.opponent, u).exists()
     ]
     print(f"{len(chosen)} players chosen, {len(todo)} still to score", flush=True)
+    if not todo:
+        return
+    scored = scored_counts(args.perf)
+    missing = [job[3] for job in todo if job[3] not in scored]
+    if missing:
+        print(f"  {len(missing)} players are not in the position table; run positions.py")
+    total_positions = max(sum(scored.get(job[3], 0) for job in todo), 1)
+    hours = total_positions * len(GRID) / EIGHT_PROCESS_RATE[args.size] / 3600
+    print(
+        f"  {total_positions:,} positions x {len(GRID)} ratings, "
+        f"about {hours:.1f} h at 8 processes (step 0 rate)",
+        flush=True,
+    )
     if args.dry_run:
-        scored = scored_counts(args.perf)
-        missing = [job[3] for job in todo if job[3] not in scored]
-        if missing:
-            print(f"  {len(missing)} players are not in the position table; run positions.py")
-        evals = sum(scored.get(job[3], 0) for job in todo) * len(GRID)
-        hours = evals / EIGHT_PROCESS_RATE[args.size] / 3600
-        print(f"  about {evals / 1e6:.1f}M evaluations, about {hours:.1f} h at 8 processes")
         return
 
+    started = time.time()
+    print(f"  {clock()} starting {args.processes} processes (loading the model)", flush=True)
     ctx = mp.get_context("spawn")
+    done_positions = 0
     with ctx.Pool(args.processes, initializer=init_worker, initargs=(args.size,)) as pool:
         for done, (player, n, seconds) in enumerate(pool.imap_unordered(score_player, todo), 1):
-            minutes = seconds / 60
-            print(f"  {done}/{len(todo)} {player}: {n} positions, {minutes:.1f} min", flush=True)
+            done_positions += n
+            elapsed = time.time() - started
+            # Players run 8 at a time, so the rate settles after the first round.
+            left = max(total_positions - done_positions, 0) * elapsed / done_positions
+            print(
+                f"  {clock()} {done}/{len(todo)} players ({done_positions / total_positions:.0%} "
+                f"of positions)  {player}: {n} positions in {seconds / 60:.1f} min  "
+                f"elapsed {hms(elapsed)}, about {hms(left)} left",
+                flush=True,
+            )
+    print(f"  {clock()} finished in {hms(time.time() - started)}", flush=True)
+
+
+def clock() -> str:
+    return time.strftime("%H:%M")
+
+
+def hms(seconds: float) -> str:
+    hours, rest = divmod(int(seconds), 3600)
+    return f"{hours}h{rest // 60:02d}m"
 
 
 if __name__ == "__main__":

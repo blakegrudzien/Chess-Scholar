@@ -29,16 +29,18 @@ if pgrep -f "$DIR/fetch.py" > /dev/null; then
   exit 1
 fi
 
-python "$DIR/positions.py" | tee "$LOGS/positions.log"
+echo "== $(date '+%a %H:%M') rebuilding the position tables"
+python "$DIR/positions.py" | tee -a "$LOGS/positions.log"
 
 stage() {
   local name=$1
   shift
-  echo "== $name"
+  echo
+  echo "== $(date '+%a %H:%M') stage $name (log: $LOGS/$name.log)"
   if [[ "$DRY" == "--dry-run" ]]; then
     python "$DIR/score.py" "$@" --dry-run
   else
-    caffeinate -is python -u "$DIR/score.py" "$@" 2>&1 | tee "$LOGS/$name.log"
+    caffeinate -is python -u "$DIR/score.py" "$@" 2>&1 | tee -a "$LOGS/$name.log"
   fi
 }
 
@@ -47,4 +49,4 @@ stage blitz-5m-opp1500 --size 5m --players 30 --opponent 1500
 stage rapid-5m --perf rapid --size 5m
 stage blitz-23m --size 23m
 stage rapid-23m --perf rapid --size 23m
-echo "done"
+echo "== $(date '+%a %H:%M') all stages done"
