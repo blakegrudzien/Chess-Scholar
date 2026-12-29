@@ -60,6 +60,25 @@ median interval no wider than plus or minus 150 at 200 games.
 
 Writes intervals.json (one row per player, run and category).
 
+Part d: checks on what drives the estimates (41-point grid).
+- Position filters: the overall estimate's bias and error with decided
+  positions removed, with the first 20 plies removed (moves past the named
+  opening line can still be memorized preparation), and with both removed.
+  Comparing rapid with blitz on the same rows shows whether the estimator,
+  from a model trained on blitz, transfers. The two groups share no players.
+- Gap definitions: split-half reliability of each category's gap measured
+  against the player's overall estimate (which contains the category itself)
+  and against the rest of the player's moves (which does not).
+- Opening from ply 20: the opening gap's reliability without the first 20
+  plies. If the opening is reliable only because of memorized early moves,
+  this drops well below the full opening's figure.
+- Opponent test: the same players scored with the opponent's rating fixed at
+  1500 instead of the real one. If the estimate mostly copies the opponent's
+  rating, the fixed-opponent estimates bunch up around one value and stop
+  tracking the real rating.
+
+Writes checks.json.
+
     python scripts/spikes/s3_estimator/analyze.py
 """
 
@@ -214,7 +233,7 @@ def scored_positions(perf: str) -> dict[str, pd.DataFrame]:
     """Category columns of every scored position, per player (step 2 table)."""
     frame = pd.read_parquet(
         table_path(perf),
-        columns=["player", "game_id", "ply", "phase", "endgame_type", "scored"],
+        columns=["player", "game_id", "ply", "phase", "endgame_type", "decided", "scored"],
     )
     frame = frame[frame["scored"]].drop(columns="scored")
     return {player: group for player, group in frame.groupby("player")}
@@ -441,6 +460,134 @@ def print_intervals(rows: list[dict]) -> None:
         )
 
 
+FILTERS = {
+    "all scored": lambda j: np.ones(len(j), dtype=bool),
+    "without decided": lambda j: ~j["decided"].to_numpy(),
+    "from ply 20": lambda j: j["ply"].to_numpy() >= 20,
+    "both removed": lambda j: ~j["decided"].to_numpy() & (j["ply"].to_numpy() >= 20),
+}
+
+
+def accuracy(estimates: list[float], real: list[float]) -> dict:
+    errors = np.array(estimates) - np.array(real)
+    return {
+        "players": len(errors),
+        "bias": round(float(errors.mean()), 1),
+        "mae": round(float(np.abs(errors).mean()), 1),
+        "slope": round(float(np.polyfit(real, estimates, 1)[0]), 3),
+        "r": round(float(np.corrcoef(real, estimates)[0, 1]), 3),
+    }
+
+
+def reliability_row(pairs: dict[str, list[float]]) -> dict:
+    """Split-half correlation of each gap definition collected in pairs."""
+    row = {"players": len(pairs["overall_a"])}
+    for name in ("overall", "rest"):
+        r = float(np.corrcoef(pairs[f"{name}_a"], pairs[f"{name}_b"])[0, 1])
+        row[f"gap_vs_{name}_r"] = round(r, 3)
+    return row
+
+
+def run_checks(perf: str, size: str) -> dict:
+    positions = scored_positions(perf)
+    filtered: dict[str, list[float]] = {name: [] for name in FILTERS}
+    real = []
+    pairs: dict[str, dict[str, list[float]]] = {}
+    for player, record in accepted_players(perf).items():
+        logp, joined = player_table(perf, size, player, positions[player])
+        real.append(record["real_rating"])
+        for name, keep in FILTERS.items():
+            filtered[name].append(estimate(logp[keep(joined)], GRID).rating)
+
+        masks = category_masks(joined)
+        masks["opening from ply 20"] = masks["opening"] & (joined["ply"].to_numpy() >= 20)
+        in_a = half_a(joined["game_id"].to_numpy(), player)
+        for category, mask in masks.items():
+            if category == "overall" or mask.sum() < MIN_POSITIONS:
+                continue
+            collected = pairs.setdefault(category, {})
+            for half, rows in (("a", in_a), ("b", ~in_a)):
+                own = estimate(logp[mask & rows], GRID).rating
+                overall = estimate(logp[rows], GRID).rating
+                rest = estimate(logp[~mask & rows], GRID).rating
+                collected.setdefault(f"overall_{half}", []).append(own - overall)
+                collected.setdefault(f"rest_{half}", []).append(own - rest)
+    return {
+        "filters": {name: accuracy(found, real) for name, found in filtered.items()},
+        "reliability": {
+            category: reliability_row(collected)
+            for category, collected in pairs.items()
+            if len(collected["overall_a"]) >= 3
+        },
+    }
+
+
+def opponent_check() -> dict:
+    """Blitz 5M players scored twice: real opponent ratings and a fixed 1500."""
+    perf, size = "blitz", "5m"
+    positions = scored_positions(perf)
+    real, with_real, with_fixed, gap_real, gap_fixed = [], [], [], [], []
+    for player, record in accepted_players(perf).items():
+        fixed_path = out_path(perf, size, "1500", player)
+        if not fixed_path.exists():
+            continue
+        logp, joined = player_table(perf, size, player, positions[player])
+        fixed = np.load(fixed_path)
+        same_rows = np.array_equal(
+            fixed["game_id"], np.load(out_path(perf, size, "real", player))["game_id"]
+        )
+        if not same_rows:
+            raise SystemExit(f"{player}: the two score tables list different positions")
+        fixed_logp = fixed["logp"][joined["row"].to_numpy()]
+        real.append(record["real_rating"])
+        with_real.append(estimate(logp, GRID).rating)
+        with_fixed.append(estimate(fixed_logp, GRID).rating)
+        for phase in PHASES:
+            mask = (joined["phase"] == phase).to_numpy()
+            gap_real.append(estimate(logp[mask], GRID).rating - with_real[-1])
+            gap_fixed.append(estimate(fixed_logp[mask], GRID).rating - with_fixed[-1])
+    shift = np.array(with_fixed) - np.array(with_real)
+    return {
+        "real opponent": accuracy(with_real, real),
+        "opponent 1500": accuracy(with_fixed, real),
+        "mean shift": round(float(shift.mean()), 1),
+        "phase gaps r": round(float(np.corrcoef(gap_real, gap_fixed)[0, 1]), 3),
+    }
+
+
+def print_checks(checks: dict) -> None:
+    print()
+    print("Checks, 41-point grid")
+    print("  Overall estimate by position filter")
+    print(f"    {'run':10} {'filter':16} bias  error  slope      r")
+    for run, found in checks["runs"].items():
+        for name, a in found["filters"].items():
+            print(
+                f"    {run:10} {name:16} {a['bias']:+4.0f}  {a['mae']:5.0f}  {a['slope']:5.2f}"
+                f"  {a['r']:5.3f}"
+            )
+    print("  Gap reliability: against overall and against the rest of the player's moves")
+    print(f"    {'run':10} {'category':24} players  vs overall  vs rest")
+    for run, found in checks["runs"].items():
+        for category, row in found["reliability"].items():
+            print(
+                f"    {run:10} {category:24} {row['players']:7}"
+                f"  {row['gap_vs_overall_r']:10.2f}  {row['gap_vs_rest_r']:7.2f}"
+            )
+    opponent = checks["opponent"]
+    print(f"  Opponent test, blitz 5M, {opponent['real opponent']['players']} players")
+    for name in ("real opponent", "opponent 1500"):
+        a = opponent[name]
+        print(
+            f"    {name:14} bias {a['bias']:+4.0f}  error {a['mae']:4.0f}  slope {a['slope']:.2f}"
+            f"  r {a['r']:.3f}"
+        )
+    print(
+        f"    mean shift from fixing the opponent: {opponent['mean shift']:+.0f}; "
+        f"phase gaps correlate at {opponent['phase gaps r']:.2f} between the two"
+    )
+
+
 def main() -> None:
     rows = overall_rows()
     OUT.mkdir(parents=True, exist_ok=True)
@@ -460,6 +607,14 @@ def main() -> None:
     (OUT / "intervals.json").write_text(json.dumps(intervals, indent=1))
     print_intervals(intervals)
     print(f"wrote {OUT / 'intervals.json'}")
+
+    checks = {
+        "runs": {f"{perf} {size}": run_checks(perf, size) for perf, size in RUNS},
+        "opponent": opponent_check(),
+    }
+    (OUT / "checks.json").write_text(json.dumps(checks, indent=1))
+    print_checks(checks)
+    print(f"wrote {OUT / 'checks.json'}")
 
 
 if __name__ == "__main__":
