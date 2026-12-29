@@ -26,6 +26,14 @@ Resumable: every decision is saved to data/processed/s3_players.json after
 each candidate, and accepted players' games to data/raw/s3_games/<perf>/
 (both git-ignored), so a rerun continues where it stopped.
 
+Two samples share this file. The S3 validation run used 43 blitz and 5 rapid
+players per band; those records have no "batch" field. The blitz target was
+then raised to 170 per band to measure the typical category gaps at each
+rating (rating norms) more precisely; players accepted after that carry
+batch "norms-1". Players first turned away only because their band was full
+("surplus") are promoted when the target leaves room, since their games are
+already saved.
+
     python scripts/spikes/s3_estimator/fetch.py
 """
 
@@ -51,7 +59,9 @@ GAMES_PER_PLAYER = 200
 MAX_FETCH = 400
 STABLE_RANGE = 200
 BANDS = [(lo, lo + 200) for lo in range(800, 2200, 200)]  # 800-1000 ... 2000-2200
-TARGETS = {"blitz": 43, "rapid": 5}  # players per band
+TARGETS = {"blitz": 170, "rapid": 5}  # players per band (S3 validation: blitz 43)
+BATCH = "norms-1"  # tag for players accepted after the targets were raised
+SNOWBALL_ROUNDS = 10  # stops earlier once bands are full or no new opponents appear
 SEED = 2026
 
 
@@ -242,8 +252,22 @@ def counts(state: dict, perf: str) -> list[int]:
     return filled
 
 
+def promote_surplus(state: dict, perf: str) -> None:
+    """Accept earlier surplus players into bands that now have room."""
+    promoted = 0
+    for record in state[perf].values():
+        if record["status"] == "surplus" and counts(state, perf)[record["band"]] < TARGETS[perf]:
+            record["status"] = "accepted"
+            record["batch"] = BATCH
+            promoted += 1
+    save_state(state)
+    print(f"{perf}: promoted {promoted} surplus players  bands {counts(state, perf)}", flush=True)
+
+
 def fill(api: Lichess, state: dict, perf: str, pool: list[str]) -> None:
     target = TARGETS[perf]
+    if all(n >= target for n in counts(state, perf)):
+        return
     rng = random.Random(f"{SEED}:{perf}:order")  # noqa: S311 -- reproducible order
     pending = [u for u in pool if u.lower() not in state[perf]]
     rng.shuffle(pending)
@@ -259,6 +283,7 @@ def fill(api: Lichess, state: dict, perf: str, pool: list[str]) -> None:
         decision = consider(api, user_id, perf)
         if decision["status"] == "accepted" and counts(state, perf)[decision["band"]] >= target:
             decision["status"] = "surplus"  # real rating landed in a band already full
+        decision["batch"] = BATCH
         state[perf][user_id] = decision
         save_state(state)
         print(
@@ -275,15 +300,19 @@ def main() -> None:
         state["candidates"] = arena_candidates(api)
         save_state(state)
     for perf in ("blitz", "rapid"):
+        promote_surplus(state, perf)
         print(f"{perf}: {len(state['candidates'][perf])} arena candidates", flush=True)
         fill(api, state, perf, state["candidates"][perf])
-        for _ in range(3):  # snowball rounds for bands still short
+        for _ in range(SNOWBALL_ROUNDS):  # snowball rounds for bands still short
             short = [b for b, n in enumerate(counts(state, perf)) if n < TARGETS[perf]]
             if not short:
                 break
             extra = sorted({u for b in short for u in opponents_in_band(perf, state, b)})
-            print(f"{perf}: snowball, {len(extra)} opponents for bands {short}", flush=True)
-            fill(api, state, perf, extra)
+            new = [u for u in extra if u not in state[perf]]
+            print(f"{perf}: snowball, {len(new)} new opponents for bands {short}", flush=True)
+            if not new:
+                break
+            fill(api, state, perf, new)
         print(f"{perf}: final band counts {counts(state, perf)}", flush=True)
 
 

@@ -79,6 +79,21 @@ Part d: checks on what drives the estimates (41-point grid).
 
 Writes checks.json.
 
+Part e: offset calibration (41-point grid).
+
+The estimates are too high by a roughly constant amount at every rating
+(slope near 1), so one offset per model corrects them: the median error of
+the blitz players, which minimizes mean absolute error, the yardstick here.
+The corrected error is reported three ways, because an offset measured on the
+players it was fitted to rewards it for fitting their noise:
+- in-sample: fitted and measured on the same blitz players (optimistic).
+- cross-validated: blitz players split into 10 folds, balanced by band; each
+  fold is corrected by an offset fitted on the other nine.
+- rapid: the blitz offset applied to the rapid players, who share no players
+  or time control with the fit.
+
+Writes calibration.json.
+
     python scripts/spikes/s3_estimator/analyze.py
 """
 
@@ -588,6 +603,80 @@ def print_checks(checks: dict) -> None:
     )
 
 
+FOLDS = 10
+
+
+def fold_of(rows: list[Row]) -> np.ndarray:
+    """Fold number per player: within each band, players in a fixed
+    pseudo-random order are dealt round the folds, so every fold spans the
+    whole rating range."""
+    folds = np.empty(len(rows), dtype=int)
+    for band in {r.band for r in rows}:
+        members = [i for i, r in enumerate(rows) if r.band == band]
+        members.sort(key=lambda i: hashlib.sha256(rows[i].player.encode()).hexdigest())
+        for position, i in enumerate(members):
+            folds[i] = position % FOLDS
+    return folds
+
+
+def error_summary(errors: np.ndarray) -> dict:
+    return {"bias": round(float(errors.mean()), 1), "mae": round(float(np.abs(errors).mean()), 1)}
+
+
+def calibration(rows: list[Row]) -> dict:
+    found = {}
+    for size in ("5m", "23m"):
+        blitz = [r for r in rows if (r.perf, r.size, r.grid_points) == ("blitz", size, 41)]
+        rapid = [r for r in rows if (r.perf, r.size, r.grid_points) == ("rapid", size, 41)]
+        errors = np.array([r.error for r in blitz])
+        offset = float(np.median(errors))
+
+        folds = fold_of(blitz)
+        held_out = np.empty_like(errors)
+        for fold in range(FOLDS):
+            test = folds == fold
+            held_out[test] = errors[test] - np.median(errors[~test])
+        fold_offsets = [float(np.median(errors[folds != k])) for k in range(FOLDS)]
+
+        bands = np.array([r.band for r in blitz])
+        per_band = {
+            band_label(b): round(float(held_out[bands == b].mean()), 1) for b in sorted(set(bands))
+        }
+        rapid_errors = np.array([r.error for r in rapid])
+        found[size] = {
+            "offset": offset,
+            "fold_offsets_range": [min(fold_offsets), max(fold_offsets)],
+            "blitz_before": error_summary(errors),
+            "blitz_in_sample": error_summary(errors - offset),
+            "blitz_cross_validated": error_summary(held_out),
+            "blitz_cross_validated_bias_by_band": per_band,
+            "rapid_before": error_summary(rapid_errors),
+            "rapid_with_blitz_offset": error_summary(rapid_errors - offset),
+        }
+    return found
+
+
+def print_calibration(found: dict) -> None:
+    print()
+    print(f"Offset calibration, 41-point grid ({FOLDS}-fold cross-validation, balanced by band)")
+    for size, c in found.items():
+        lo, hi = c["fold_offsets_range"]
+        print(f"  {size}: offset {c['offset']:+.0f} (folds fitted {lo:+.0f} to {hi:+.0f})")
+        for name in (
+            "blitz_before",
+            "blitz_in_sample",
+            "blitz_cross_validated",
+            "rapid_before",
+            "rapid_with_blitz_offset",
+        ):
+            e = c[name]
+            print(f"    {name.replace('_', ' '):24} bias {e['bias']:+5.0f}  error {e['mae']:4.0f}")
+        bands = "  ".join(
+            f"{b} {v:+.0f}" for b, v in c["blitz_cross_validated_bias_by_band"].items()
+        )
+        print(f"    cross-validated bias by band: {bands}")
+
+
 def main() -> None:
     rows = overall_rows()
     OUT.mkdir(parents=True, exist_ok=True)
@@ -615,6 +704,11 @@ def main() -> None:
     (OUT / "checks.json").write_text(json.dumps(checks, indent=1))
     print_checks(checks)
     print(f"wrote {OUT / 'checks.json'}")
+
+    calibrated = calibration(rows)
+    (OUT / "calibration.json").write_text(json.dumps(calibrated, indent=1))
+    print_calibration(calibrated)
+    print(f"wrote {OUT / 'calibration.json'}")
 
 
 if __name__ == "__main__":
