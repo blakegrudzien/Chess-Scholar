@@ -1,5 +1,8 @@
 """Throwaway spike S3, step 4: the analysis of the scored tables.
 
+Every part uses the S3 validation sample only (see s3_sample): 301 blitz and
+35 rapid players.
+
 Part a: overall rating estimates and their error.
 
 For every validation player, every scored run (model size, time control) and
@@ -130,6 +133,13 @@ GRIDS = {41: slice(None), 21: slice(None, None, 2), 9: slice(None, None, 5)}
 RUNS = [("blitz", "5m"), ("blitz", "23m"), ("rapid", "5m"), ("rapid", "23m")]
 
 
+def s3_sample(perf: str) -> dict[str, dict]:
+    """The S3 validation players: accepted players without a batch tag. Players
+    added later for rating norms carry a batch and are scored with 5M only, so
+    every part of this analysis keeps to the original sample."""
+    return {u: r for u, r in accepted_players(perf).items() if "batch" not in r}
+
+
 @dataclass
 class Estimate:
     rating: int
@@ -171,7 +181,7 @@ class Row:
 def overall_rows() -> list[Row]:
     rows = []
     for perf, size in RUNS:
-        for player, record in accepted_players(perf).items():
+        for player, record in s3_sample(perf).items():
             path = out_path(perf, size, "real", player)
             if not path.exists():
                 continue
@@ -300,7 +310,7 @@ def category_analysis() -> tuple[list[dict], list[dict]]:
     for perf, size in RUNS:
         positions = scored_positions(perf)
         halves: dict[str, dict[str, list[float]]] = {}
-        for player, record in accepted_players(perf).items():
+        for player, record in s3_sample(perf).items():
             logp, joined = player_table(perf, size, player, positions[player])
             masks = category_masks(joined)
             in_a = half_a(joined["game_id"].to_numpy(), player)
@@ -409,7 +419,7 @@ def interval_analysis() -> list[dict]:
     rows = []
     for perf, size in RUNS:
         positions = scored_positions(perf)
-        for player in accepted_players(perf):
+        for player in s3_sample(perf):
             logp, joined = player_table(perf, size, player, positions[player])
             masks = category_masks(joined)
             resampled = bootstrap(per_game_sums(logp, joined["game_id"].to_numpy(), masks), player)
@@ -508,7 +518,7 @@ def run_checks(perf: str, size: str) -> dict:
     filtered: dict[str, list[float]] = {name: [] for name in FILTERS}
     real = []
     pairs: dict[str, dict[str, list[float]]] = {}
-    for player, record in accepted_players(perf).items():
+    for player, record in s3_sample(perf).items():
         logp, joined = player_table(perf, size, player, positions[player])
         real.append(record["real_rating"])
         for name, keep in FILTERS.items():
@@ -542,7 +552,7 @@ def opponent_check() -> dict:
     perf, size = "blitz", "5m"
     positions = scored_positions(perf)
     real, with_real, with_fixed, gap_real, gap_fixed = [], [], [], [], []
-    for player, record in accepted_players(perf).items():
+    for player, record in s3_sample(perf).items():
         fixed_path = out_path(perf, size, "1500", player)
         if not fixed_path.exists():
             continue
@@ -689,7 +699,7 @@ def main() -> None:
     estimates, reliability = category_analysis()
     (OUT / "categories.json").write_text(json.dumps(estimates, indent=1))
     (OUT / "reliability.json").write_text(json.dumps(reliability, indent=1))
-    print_reliability(reliability, {perf: len(accepted_players(perf)) for perf, _ in RUNS})
+    print_reliability(reliability, {perf: len(s3_sample(perf)) for perf, _ in RUNS})
     print(f"wrote {OUT / 'categories.json'} and {OUT / 'reliability.json'}")
 
     intervals = interval_analysis()
